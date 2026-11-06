@@ -6,13 +6,11 @@ import {
   fetchSubcategories,
   fetchProducts,
   fetchTrendingStickerIds,
-  fetchShowcaseStickerIds,
 } from "@/lib/queries";
 import { formatCategoryTitle, cn } from "@/lib/utils";
 import { ChevronRight, ChevronUp } from "lucide-react";
 import ProductCard from "@/components/ui-bits/ProductCard";
 import CategoryCard from "@/components/ui-bits/CategoryCard";
-import PutThemEverywhere from "@/components/ui-bits/PutThemEverywhere";
 
 export default function Home() {
   const queryClient = useQueryClient();
@@ -33,28 +31,18 @@ export default function Home() {
     queryKey: ["trending-sticker-ids"],
     queryFn: fetchTrendingStickerIds,
   });
-  const { data: showcaseIds = [] } = useQuery({
-    queryKey: ["showcase-sticker-ids"],
-    queryFn: fetchShowcaseStickerIds,
-  });
 
   // Listen for admin live updates to trending drops and showcase
   useEffect(() => {
     const handleTrendingUpdate = () => {
       queryClient.invalidateQueries({ queryKey: ["trending-sticker-ids"] });
     };
-    const handleShowcaseUpdate = () => {
-      queryClient.invalidateQueries({ queryKey: ["showcase-sticker-ids"] });
-      queryClient.invalidateQueries({ queryKey: ["products"] });
-    };
 
     window.addEventListener("realz_trending_updated", handleTrendingUpdate);
     window.addEventListener("realz_packs_updated", handleTrendingUpdate);
-    window.addEventListener("realz_showcase_updated", handleShowcaseUpdate);
     return () => {
       window.removeEventListener("realz_trending_updated", handleTrendingUpdate);
       window.removeEventListener("realz_packs_updated", handleTrendingUpdate);
-      window.removeEventListener("realz_showcase_updated", handleShowcaseUpdate);
     };
   }, [queryClient]);
 
@@ -171,27 +159,6 @@ export default function Home() {
     }
     return diverse.length > 0 ? diverse : dbProducts.slice(0, 16);
   }, [dbProducts, trendingIds]);
-
-  const showcaseStickers = useMemo(() => {
-    if (!dbProducts || dbProducts.length === 0) return [];
-    if (showcaseIds && showcaseIds.length > 0) {
-      const idMap = new Map(dbProducts.map((p) => [p.id, p]));
-      const matched = showcaseIds
-        .map((id) => idMap.get(id))
-        .filter((p): p is (typeof dbProducts)[0] => !!p);
-      if (matched.length > 0) return matched;
-    }
-    // Fallback: pick products from "Your Designs" category
-    const yourDesigns = dbProducts.filter(
-      (p) =>
-        p.categories?.slug === "your_designs" ||
-        p.categories?.slug === "your-designs" ||
-        p.image_storage_key?.startsWith("your_designs/"),
-    );
-    if (yourDesigns.length > 0) return yourDesigns;
-
-    return dbProducts.slice(0, 16);
-  }, [dbProducts, showcaseIds]);
 
   const getCategoryVisibilityClass = (idx: number, showAll: boolean) => {
     if (showAll) return "";
@@ -418,9 +385,6 @@ export default function Home() {
                 </div>
               </section>
             )}
-
-            {/* 3. Curated Editorial Context: PUT THEM EVERYWHERE */}
-            <PutThemEverywhere stickers={showcaseStickers} />
           </>
         ) : (
           /* Filtered Category View: Subcategory vertical list on the left, stickers on the right */
