@@ -9,28 +9,28 @@ import {
   LogOut,
   Menu,
   X,
-  ExternalLink,
-  ShieldCheck,
-  BarChart3,
+  Eye,
   Trash2,
 } from "lucide-react";
 import { useAdminAuth } from "@/lib/admin-auth";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
 import { fetchBinCount } from "@/lib/admin-api";
+import SitePreviewModal from "@/components/admin/SitePreviewModal";
+import AdminStagingBar from "@/components/admin/AdminStagingBar";
 
 const NAV_ITEMS = [
   { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/admin/orders", label: "Orders", icon: ShoppingBag, end: false },
   { to: "/admin/products", label: "Stickers", icon: Layers, end: false },
   { to: "/admin/packs", label: "Sticker Packs", icon: Package, end: false },
-  { to: "/admin/analytics", label: "Analytics & BI", icon: BarChart3, end: false },
   { to: "/admin/bin", label: "Bin", icon: Trash2, end: false },
 ];
 
 export default function AdminLayout() {
   const { user, role, signOut } = useAdminAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -126,14 +126,14 @@ export default function AdminLayout() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link
-              to="/"
-              target="_blank"
-              className="flex-1 flex items-center justify-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] py-1.5 text-[11px] font-medium text-muted-foreground hover:bg-white/[0.06] hover:text-foreground transition-colors"
+            <button
+              type="button"
+              onClick={() => setPreviewOpen(true)}
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] py-1.5 text-[11px] font-medium text-muted-foreground hover:bg-white/[0.06] hover:text-foreground transition-colors cursor-pointer"
             >
-              <ExternalLink className="h-3 w-3" />
-              <span>Storefront</span>
-            </Link>
+              <Eye className="h-3 w-3" />
+              <span>Site Preview</span>
+            </button>
             <button
               onClick={handleLogout}
               className="flex items-center justify-center rounded-md border border-rose-500/20 bg-rose-500/10 p-1.5 text-rose-400 hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
@@ -224,13 +224,26 @@ export default function AdminLayout() {
                   <Settings className="h-3.5 w-3.5" />
                 </Link>
               </div>
-              <button
-                onClick={handleLogout}
-                className="w-full flex items-center justify-center gap-2 rounded-md bg-rose-500/10 border border-rose-500/20 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500 hover:text-white transition-colors"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    setPreviewOpen(true);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] py-2 text-xs font-medium text-muted-foreground hover:bg-white/[0.06] hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Site Preview</span>
+                </button>
+                <button
+                  onClick={handleLogout}
+                  className="flex items-center justify-center rounded-md bg-rose-500/10 border border-rose-500/20 p-2 text-rose-400 hover:bg-rose-500 hover:text-white transition-colors"
+                  title="Sign Out"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -259,11 +272,17 @@ export default function AdminLayout() {
           </div>
         </header>
 
+        {/* Pending Staged Changes Bar */}
+        <AdminStagingBar onOpenPreview={() => setPreviewOpen(true)} />
+
         {/* Body Outlet */}
         <main className="flex-1 p-5 sm:p-6 lg:p-8 overflow-y-auto">
           <Outlet />
         </main>
       </div>
+
+      {/* Site Preview Popup */}
+      <SitePreviewModal open={previewOpen} onClose={() => setPreviewOpen(false)} />
     </div>
   );
 }

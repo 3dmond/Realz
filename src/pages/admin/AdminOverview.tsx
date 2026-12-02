@@ -1,35 +1,20 @@
-import { useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import {
   ArrowRight,
-  Plus,
-  FileSpreadsheet,
-  Phone,
-  MessageCircle,
-  Check,
-  Clock,
   Package,
   Truck,
-  ExternalLink,
-  Radio,
   FolderTree,
-  Image as ImageIcon,
-  CheckCircle2,
+  Layers,
+  TrendingUp,
 } from "lucide-react";
 import {
   fetchAdminStats,
-  fetchRecentOrders,
+  fetchExecutiveFinancials,
   fetchSalesTrends,
-  updateOrderStatus,
-  type OrderStatus,
-  type AdminOrder,
+  fetchTopSellingBreakdown,
 } from "@/lib/admin-api";
-import {
-  ORDER_STATUS_CONFIG,
-  toKenyanWhatsAppUrl,
-  formatKenyanPhone,
-} from "@/lib/order-utils";
 import { formatPrice } from "@/lib/pricing";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -43,21 +28,28 @@ import {
 } from "recharts";
 import { cn } from "@/lib/utils";
 
-export default function AdminOverview() {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
+type TopTab = "products" | "categories" | "packs";
 
-  // Queries
+export default function AdminOverview() {
+  const queryClient = useQueryClient();
+  const [topTab, setTopTab] = useState<TopTab>("products");
+
   const { data: stats, isLoading: statsLoading } = useQuery({
     queryKey: ["admin", "stats"],
     queryFn: fetchAdminStats,
     refetchInterval: 30_000,
   });
 
-  const { data: recentOrders, isLoading: ordersLoading } = useQuery({
-    queryKey: ["admin", "recent-orders"],
-    queryFn: () => fetchRecentOrders(10),
-    refetchInterval: 30_000,
+  const { data: financials, isLoading: finLoading } = useQuery({
+    queryKey: ["admin-executive-financials"],
+    queryFn: fetchExecutiveFinancials,
+    refetchInterval: 60_000,
+  });
+
+  const { data: topSelling, isLoading: topLoading } = useQuery({
+    queryKey: ["admin", "top-selling"],
+    queryFn: fetchTopSellingBreakdown,
+    refetchInterval: 60_000,
   });
 
   const { data: trends, isLoading: trendsLoading } = useQuery({
@@ -65,7 +57,7 @@ export default function AdminOverview() {
     queryFn: fetchSalesTrends,
   });
 
-  // Realtime Supabase Channel
+  // Realtime Supabase Channel for orders, categories, and products
   useEffect(() => {
     const channel = supabase
       .channel("admin-overview-realtime")
@@ -79,8 +71,27 @@ export default function AdminOverview() {
             });
           }
           queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
-          queryClient.invalidateQueries({ queryKey: ["admin", "recent-orders"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-executive-financials"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "top-selling"] });
           queryClient.invalidateQueries({ queryKey: ["admin", "sales-trends"] });
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "categories" },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
+          queryClient.invalidateQueries({ queryKey: ["categories"] });
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-products"] });
+          queryClient.invalidateQueries({ queryKey: ["products"] });
         },
       )
       .subscribe();
@@ -90,171 +101,39 @@ export default function AdminOverview() {
     };
   }, [queryClient]);
 
-  // One-click confirmation mutation
-  const confirmOrderMutation = useMutation({
-    mutationFn: (orderId: string) => updateOrderStatus(orderId, "confirmed"),
-    onSuccess: (_, orderId) => {
-      toast.success("Order verified and queued for cutting");
-      queryClient.setQueryData<AdminOrder[]>(
-        ["admin", "recent-orders"],
-        (old) => {
-          if (!old) return [];
-          return old.map((o) =>
-            o.id === orderId ? { ...o, status: "confirmed" as OrderStatus } : o,
-          );
-        },
-      );
-      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
-    },
-    onError: (err: any) => {
-      toast.error(err?.message || "Failed to confirm order");
-    },
-  });
-
-  // Triage categorization
-  const pendingOrders = (recentOrders || []).filter((o) => o.status === "pending");
-  const nonPendingOrders = (recentOrders || []).filter((o) => o.status !== "pending");
-
-  const inProductionCount = stats?.inProductionOrders ?? 0;
+  const avgStickersPerOrder =
+    financials && financials.totalOrders > 0
+      ? Math.round(financials.totalStickersSold / financials.totalOrders)
+      : 0;
 
   return (
     <div className="space-y-6 max-w-[1600px] mx-auto">
-      {/* Top Banner & Control Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">
-              Operational Overview
-            </h1>
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <span className="relative flex h-1.5 w-1.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
-              </span>
-              Realtime Sync
+      {/* Top Bar */}
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            Operational Overview
+          </h1>
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <span className="relative flex h-1.5 w-1.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
             </span>
-          </div>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Store operations console, phone verification queue, and physical fulfillment stream.
-          </p>
-        </div>
-
-        {/* Operational Quick Actions */}
-        <div className="flex items-center gap-2">
-          <Link
-            to="/admin/products/import"
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>Bulk Import</span>
-          </Link>
-
-          <Link
-            to="/admin/products?create=true"
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary hover:bg-primary/90 px-3.5 py-1.5 text-xs font-semibold text-primary-foreground transition-colors cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Sticker</span>
-          </Link>
+            Realtime Sync
+          </span>
         </div>
       </div>
 
-      {/* 4-Column Operational Telemetry Grid */}
+      {/* 4-Column KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {/* Metric 1: Needs Confirmation (Immediate Operational Call Queue) */}
-        <div
-          className={cn(
-            "rounded-xl border p-4 flex flex-col justify-between transition-colors",
-            Number(stats?.pendingOrders) > 0
-              ? "border-amber-500/40 bg-amber-500/[0.03]"
-              : "border-white/[0.06] bg-[#0e0f1b]",
-          )}
-        >
-          <div>
-            <div className="flex items-center justify-between">
-              <span
-                className={cn(
-                  "text-[11px] font-semibold uppercase tracking-wider",
-                  Number(stats?.pendingOrders) > 0
-                    ? "text-amber-400"
-                    : "text-muted-foreground",
-                )}
-              >
-                Needs Confirmation
-              </span>
-              {Number(stats?.pendingOrders) > 0 && (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                  ACTION
-                </span>
-              )}
-            </div>
-            <div
-              className={cn(
-                "mt-2 text-2xl sm:text-3xl font-bold tabular-nums",
-                Number(stats?.pendingOrders) > 0
-                  ? "text-amber-400"
-                  : "text-foreground",
-              )}
-            >
-              {statsLoading ? "—" : stats?.pendingOrders}
-            </div>
-          </div>
-          <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
-            <span>
-              {Number(stats?.pendingOrders) === 0
-                ? "All phone calls cleared"
-                : "Pending customer calls"}
-            </span>
-            {Number(stats?.pendingOrders) > 0 ? (
-              <Link
-                to="/admin/orders?status=pending"
-                className="text-xs font-semibold text-amber-400 hover:underline flex items-center gap-1"
-              >
-                <span>Verify</span>
-                <ArrowRight className="h-3 w-3" />
-              </Link>
-            ) : (
-              <Link
-                to="/admin/orders"
-                className="text-xs font-medium text-muted-foreground hover:text-foreground flex items-center gap-1"
-              >
-                <span>Queue</span>
-                <ArrowRight className="h-3 w-3" />
-              </Link>
-            )}
-          </div>
-        </div>
-
-        {/* Metric 2: In Production & Dispatch */}
-        <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-4 flex flex-col justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Production & Courier
-            </span>
-            <div className="mt-2 text-2xl sm:text-3xl font-bold text-foreground tabular-nums">
-              {statsLoading ? "—" : inProductionCount}
-            </div>
-          </div>
-          <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
-            <span>Ready for cut / In transit</span>
-            <Link
-              to="/admin/orders"
-              className="text-xs font-medium text-primary hover:underline flex items-center gap-1"
-            >
-              <span>View</span>
-              <ArrowRight className="h-3 w-3" />
-            </Link>
-          </div>
-        </div>
-
-        {/* Metric 3: Live Vinyl SKUs */}
+        {/* 1. Live Vinyl SKUs */}
         <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-4 flex flex-col justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Live Vinyl SKUs
             </span>
             <div className="mt-2 text-2xl sm:text-3xl font-bold text-foreground tabular-nums">
-              {statsLoading ? "—" : stats?.activeProducts}
+              {statsLoading ? "—" : stats?.activeProducts ?? 0}
             </div>
           </div>
           <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
@@ -269,268 +148,234 @@ export default function AdminOverview() {
           </div>
         </div>
 
-        {/* Metric 4: Realized Revenue */}
+        {/* 2. Gross Sales */}
         <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-4 flex flex-col justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Realized Revenue
+              Gross Sales
             </span>
             <div className="mt-2 text-2xl sm:text-3xl font-bold text-foreground tabular-nums">
-              {statsLoading ? "—" : formatPrice(stats?.totalRevenue ?? 0)}
+              {finLoading ? "—" : formatPrice(financials?.totalRevenue ?? 0)}
             </div>
           </div>
           <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
-            <span>{stats?.deliveredOrders ?? 0} orders delivered</span>
+            <span>From {financials?.totalOrders ?? 0} orders</span>
             <Link
-              to="/admin/analytics"
+              to="/admin/orders"
               className="text-xs font-medium text-emerald-400 hover:underline flex items-center gap-1"
             >
-              <span>Telemetry</span>
+              <span>Orders</span>
               <ArrowRight className="h-3 w-3" />
             </Link>
           </div>
         </div>
+
+        {/* 3. Total Stickers Sold */}
+        <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-4 flex flex-col justify-between">
+          <div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Total Stickers Sold
+            </span>
+            <div className="mt-2 text-2xl sm:text-3xl font-bold text-foreground tabular-nums">
+              {finLoading ? "—" : financials?.totalStickersSold ?? 0}
+            </div>
+          </div>
+          <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
+            <span>Avg order: {avgStickersPerOrder} stickers</span>
+          </div>
+        </div>
+
+        {/* 4. Gross Profit & Margin (BI) */}
+        <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-4 flex flex-col justify-between">
+          <div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Gross Profit &amp; Margin
+            </span>
+            <div className="mt-2 text-2xl sm:text-3xl font-bold text-emerald-400 tabular-nums">
+              {finLoading ? "—" : formatPrice(financials?.totalGrossProfit ?? 0)}
+            </div>
+          </div>
+          <div className="mt-3 pt-2.5 border-t border-white/[0.04] flex items-center justify-between text-xs text-muted-foreground">
+            <span className="text-emerald-400 font-medium">
+              {finLoading ? "—" : `${financials?.grossMarginPercentage ?? 0}% margin`}
+            </span>
+            <span>COGS {finLoading ? "—" : formatPrice(financials?.totalCogs ?? 0)}</span>
+          </div>
+        </div>
       </div>
 
-      {/* Asymmetric Main Section: 2/3 Triage Stream + 1/3 Telemetry */}
+      {/* Asymmetric Main Section: 2/3 Top Selling + 1/3 Telemetry & Quick Links */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column (2/3 width): Operational Order Triage Stream */}
-        <div className="lg:col-span-8 space-y-4">
+        {/* Left Column (2/3 width): Top Selling Products / Categories / Packs */}
+        <div className="lg:col-span-8">
           <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-5">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-white/[0.06]">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    Order Verification & Triage
-                  </h3>
-                  {pendingOrders.length > 0 && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      {pendingOrders.length} Waiting Verification
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Confirm phone numbers and Nairobi delivery locations before committing vinyl to the cutters.
-                </p>
-              </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
+              <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-primary" />
+                <span>Top Selling</span>
+              </h3>
 
-              <Link
-                to="/admin/orders"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline shrink-0"
-              >
-                <span>Full Orders Queue</span>
-                <ArrowRight className="h-3 w-3" />
-              </Link>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { key: "products", label: "Products" },
+                    { key: "categories", label: "Categories" },
+                    { key: "packs", label: "Packs" },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setTopTab(t.key)}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                      topTab === t.key
+                        ? "bg-white/[0.1] text-foreground font-semibold"
+                        : "text-muted-foreground hover:text-foreground hover:bg-white/[0.04]",
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Stream Content */}
-            {ordersLoading ? (
+            {topLoading ? (
               <div className="py-16 text-center text-xs text-muted-foreground">
-                Loading orders triage stream…
+                Loading top sellers…
               </div>
-            ) : !recentOrders || recentOrders.length === 0 ? (
-              /* Restrained Minimal Zero-State (Model A Recommendation) */
-              <div className="py-14 text-center">
-                <div className="inline-flex p-3 rounded-full bg-white/[0.03] border border-white/[0.06] mb-3">
-                  <Clock className="h-5 w-5 text-muted-foreground" />
-                </div>
-                <h4 className="text-sm font-semibold text-foreground">Recent Orders</h4>
-                <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-                  No orders yet. New orders will appear here when customers complete checkout.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3 pt-4">
-                {/* 1. Priority Verification Cards (Pending Orders) */}
-                {pendingOrders.length > 0 ? (
-                  <div className="space-y-2.5">
-                    {pendingOrders.map((o) => {
-                      const itemCount = (o.order_items || []).reduce(
-                        (acc, it) => acc + (it.quantity || 1),
-                        0,
-                      );
-                      const waUrl = toKenyanWhatsAppUrl(
-                        o.customer_phone,
-                        `Hi ${o.customer_name}, this is Realz Stickers regarding your order #${o.id.substring(0, 8)} for ${itemCount} stickers to ${o.delivery_place}. Please confirm if we should cut and dispatch your order today.`,
-                      );
-
-                      return (
-                        <div
-                          key={o.id}
-                          className="rounded-lg border border-amber-500/30 bg-amber-500/[0.02] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-amber-500/50 transition-colors"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-[11px] font-semibold text-amber-400">
-                                #{o.id.substring(0, 8)}
-                              </span>
-                              <span className="text-xs font-semibold text-foreground">
-                                {o.customer_name}
-                              </span>
-                              <span className="text-[10px] text-muted-foreground font-mono">
-                                • {formatKenyanPhone(o.customer_phone)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                              <span>
-                                Area: <strong className="text-foreground">{o.delivery_place}</strong>
-                              </span>
-                              <span>•</span>
-                              <span>
-                                {itemCount} {itemCount === 1 ? "sticker" : "stickers"}
-                              </span>
-                              <span>•</span>
-                              <span className="font-mono font-bold text-foreground">
-                                {formatPrice(Number(o.total_price))}
-                              </span>
-                            </div>
+            ) : topTab === "products" ? (
+              topSelling?.topProducts && topSelling.topProducts.length > 0 ? (
+                <div className="divide-y divide-white/[0.04] pt-2">
+                  {topSelling.topProducts.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-5 text-xs font-mono font-bold text-muted-foreground">
+                          #{idx + 1}
+                        </span>
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            className="w-9 h-9 rounded-md object-contain bg-[#070810] border border-white/[0.06] p-1 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-md bg-[#070810] border border-white/[0.06] shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-foreground truncate">
+                            {item.title}
                           </div>
-
-                          {/* Action Group */}
-                          <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto">
-                            <a
-                              href={`tel:${o.customer_phone}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-white/[0.08] bg-white/[0.04] text-xs font-medium text-foreground hover:bg-white/[0.08] transition-colors"
-                              title="Direct Phone Call"
-                            >
-                              <Phone className="h-3.5 w-3.5 text-muted-foreground" />
-                              <span className="hidden sm:inline">Call</span>
-                            </a>
-
-                            <a
-                              href={waUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-xs font-medium text-emerald-400 hover:bg-emerald-500/20 transition-colors"
-                              title="WhatsApp Verification Slip"
-                            >
-                              <MessageCircle className="h-3.5 w-3.5" />
-                              <span className="hidden sm:inline">WhatsApp</span>
-                            </a>
-
-                            <button
-                              type="button"
-                              onClick={() => confirmOrderMutation.mutate(o.id)}
-                              disabled={confirmOrderMutation.isPending}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                              <span>Confirm Call</span>
-                            </button>
+                          <div className="text-[11px] text-muted-foreground">
+                            {item.categoryName}
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  /* Zero State when all calls are verified */
-                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/[0.02] p-3 text-xs text-muted-foreground flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                      <span>
-                        <strong className="text-foreground">All phone calls verified.</strong> No orders currently waiting in the verification triage.
-                      </span>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-mono font-semibold text-foreground tabular-nums">
+                          {formatPrice(item.revenue)}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground font-mono">
+                          {item.unitsSold} sold
+                        </div>
+                      </div>
                     </div>
-                    <Link
-                      to="/admin/orders"
-                      className="text-xs font-medium text-primary hover:underline"
+                  ))}
+                </div>
+              ) : (
+                <div className="py-14 text-center text-xs text-muted-foreground">
+                  No product sales recorded yet.
+                </div>
+              )
+            ) : topTab === "categories" ? (
+              topSelling?.topCategories && topSelling.topCategories.length > 0 ? (
+                <div className="divide-y divide-white/[0.04] pt-2">
+                  {topSelling.topCategories.map((cat, idx) => (
+                    <div
+                      key={cat.id}
+                      className="py-3 flex items-center justify-between gap-3"
                     >
-                      View Active Cutting Queue →
-                    </Link>
-                  </div>
-                )}
-
-                {/* 2. Active Fulfillment Stream (Non-Pending Orders) */}
-                {nonPendingOrders.length > 0 && (
-                  <div className="mt-4 pt-4 border-t border-white/[0.06]">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-2.5">
-                      Fulfillment & Dispatch Stream
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-5 text-xs font-mono font-bold text-muted-foreground">
+                          #{idx + 1}
+                        </span>
+                        <div className="w-8 h-8 rounded-md bg-white/[0.03] border border-white/[0.06] flex items-center justify-center shrink-0">
+                          <FolderTree className="w-4 h-4 text-muted-foreground" />
+                        </div>
+                        <div className="text-xs font-semibold text-foreground truncate">
+                          {cat.name}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-mono font-semibold text-foreground tabular-nums">
+                          {formatPrice(cat.revenue)}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground font-mono">
+                          {cat.unitsSold} units sold
+                        </div>
+                      </div>
                     </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-white/[0.06] text-muted-foreground text-[10px] uppercase font-semibold tracking-wider">
-                            <th className="pb-2 font-medium">Order</th>
-                            <th className="pb-2 font-medium">Customer</th>
-                            <th className="pb-2 font-medium">Area</th>
-                            <th className="pb-2 font-medium">Total</th>
-                            <th className="pb-2 font-medium">Status</th>
-                            <th className="pb-2 text-right font-medium">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/[0.04]">
-                          {nonPendingOrders.slice(0, 5).map((o) => {
-                            const cfg = ORDER_STATUS_CONFIG[o.status] || {
-                              label: o.status,
-                              color: "bg-white/[0.04] text-foreground border-white/[0.08]",
-                            };
-
-                            return (
-                              <tr
-                                key={o.id}
-                                className="hover:bg-white/[0.02] transition-colors"
-                              >
-                                <td className="py-2.5 font-mono text-[11px] text-muted-foreground">
-                                  #{o.id.substring(0, 8)}
-                                </td>
-                                <td className="py-2.5 font-medium text-foreground">
-                                  {o.customer_name}
-                                </td>
-                                <td className="py-2.5 text-muted-foreground truncate max-w-[140px]">
-                                  {o.delivery_place}
-                                </td>
-                                <td className="py-2.5 font-mono font-semibold text-foreground tabular-nums">
-                                  {formatPrice(Number(o.total_price))}
-                                </td>
-                                <td className="py-2.5">
-                                  <span
-                                    className={cn(
-                                      "inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border",
-                                      cfg.color,
-                                    )}
-                                  >
-                                    {cfg.label}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 text-right">
-                                  <button
-                                    type="button"
-                                    onClick={() => navigate(`/admin/orders?view=${o.id}`)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.02] px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-white/[0.06] hover:text-foreground transition-colors cursor-pointer"
-                                  >
-                                    Manage
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-14 text-center text-xs text-muted-foreground">
+                  No category sales recorded yet.
+                </div>
+              )
+            ) : topSelling?.topPacks && topSelling.topPacks.length > 0 ? (
+              <div className="divide-y divide-white/[0.04] pt-2">
+                {topSelling.topPacks.map((pk, idx) => (
+                  <div
+                    key={pk.id}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-5 text-xs font-mono font-bold text-muted-foreground">
+                        #{idx + 1}
+                      </span>
+                      <div className="w-8 h-8 rounded-md bg-white/[0.03] border border-white/[0.06] flex items-center justify-center shrink-0">
+                        <Package className="w-4 h-4 text-muted-foreground" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-foreground truncate">
+                          {pk.title}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {pk.stickerCount} stickers
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono font-semibold text-foreground tabular-nums">
+                        {formatPrice(pk.revenue)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground font-mono">
+                        {pk.unitsSold} sold
+                      </div>
                     </div>
                   </div>
-                )}
+                ))}
+              </div>
+            ) : (
+              <div className="py-14 text-center text-xs text-muted-foreground">
+                No pack sales recorded yet.
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Column (1/3 width): Telemetry & Studio Health */}
+        {/* Right Column (1/3 width): Revenue Dynamics + Studio Quick Links */}
         <div className="lg:col-span-4 space-y-4">
           {/* Revenue Dynamics Chart Card */}
           <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-5">
             <div className="flex items-center justify-between mb-3">
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">Revenue Dynamics</h3>
-                <p className="text-xs text-muted-foreground">Daily realized sales trajectory</p>
-              </div>
-              <Link
-                to="/admin/analytics"
-                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-              >
-                <span>Analytics</span>
-                <ArrowRight className="h-3 w-3" />
-              </Link>
+              <h3 className="text-sm font-semibold text-foreground">Revenue Dynamics</h3>
+              <span className="text-[10px] font-mono text-muted-foreground bg-white/[0.04] px-2 py-0.5 rounded border border-white/[0.06]">
+                KES
+              </span>
             </div>
 
             <div className="h-44 w-full">
@@ -597,10 +442,8 @@ export default function AdminOverview() {
                   </AreaChart>
                 </ResponsiveContainer>
               ) : (
-                /* Restrained Minimal Zero-State (Model A Recommendation) */
                 <div className="h-full w-full flex flex-col items-center justify-center text-center p-4 text-muted-foreground border border-dashed border-white/[0.06] rounded-lg">
-                  <h4 className="text-xs font-semibold text-foreground">Revenue Dynamics</h4>
-                  <p className="text-[11px] text-muted-foreground mt-1 max-w-[220px]">
+                  <p className="text-[11px] text-muted-foreground max-w-[220px]">
                     No completed orders yet. Revenue trends will appear here once orders are fulfilled.
                   </p>
                   <Link
@@ -615,7 +458,7 @@ export default function AdminOverview() {
             </div>
           </div>
 
-          {/* Studio Operational Shortcuts & Links */}
+          {/* Studio Quick Links */}
           <div className="rounded-xl border border-white/[0.06] bg-[#0e0f1b] p-5 space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Studio Quick Links
@@ -626,7 +469,7 @@ export default function AdminOverview() {
                 to="/admin/products"
                 className="p-3 rounded-lg border border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05] transition-colors flex flex-col justify-between"
               >
-                <Package className="h-4 w-4 text-muted-foreground mb-1.5" />
+                <Layers className="h-4 w-4 text-muted-foreground mb-1.5" />
                 <div>
                   <div className="text-xs font-semibold text-foreground">Stickers</div>
                   <div className="text-[10px] text-muted-foreground">
@@ -636,7 +479,7 @@ export default function AdminOverview() {
               </Link>
 
               <Link
-                to="/admin/categories"
+                to="/admin/products"
                 className="p-3 rounded-lg border border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05] transition-colors flex flex-col justify-between"
               >
                 <FolderTree className="h-4 w-4 text-muted-foreground mb-1.5" />
@@ -649,13 +492,13 @@ export default function AdminOverview() {
               </Link>
 
               <Link
-                to="/admin/media"
+                to="/admin/packs"
                 className="p-3 rounded-lg border border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05] transition-colors flex flex-col justify-between"
               >
-                <ImageIcon className="h-4 w-4 text-muted-foreground mb-1.5" />
+                <Package className="h-4 w-4 text-muted-foreground mb-1.5" />
                 <div>
-                  <div className="text-xs font-semibold text-foreground">Media Library</div>
-                  <div className="text-[10px] text-muted-foreground">Storage bucket</div>
+                  <div className="text-xs font-semibold text-foreground">Sticker Packs</div>
+                  <div className="text-[10px] text-muted-foreground">Bundles &amp; Drops</div>
                 </div>
               </Link>
 

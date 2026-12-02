@@ -245,21 +245,18 @@ export default function AdminBulkUpload() {
 
       {/* Header & Breadcrumb Strip */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
-        <div>
+        <div className="flex items-center gap-2.5">
           <Link
             to="/admin/products"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mb-1 transition-colors"
+            className="p-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors"
+            title="Back"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Stickers Catalogue</span>
+            <ArrowLeft className="h-4 w-4" />
           </Link>
           <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
             <Layers className="h-5 w-5 text-primary" />
-            <span>Bulk Sticker Artwork Upload</span>
+            <span>Bulk Upload</span>
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Stage, validate, and batch-import transparent vinyl artwork directly into your store catalogue.
-          </p>
         </div>
 
         {/* Global Toolbar Strip */}

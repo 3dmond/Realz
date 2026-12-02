@@ -38,4 +38,4 @@ for image in images:
     processed_count += 1
 
 Gimp.displays_flush()
-print(f"[Step 4.5 Complete] Successfully enhanced {processed_count} image(s) with studio batch calibration.")
+print(f"[Step 5 Complete] Successfully enhanced {processed_count} image(s) with studio batch calibration.")

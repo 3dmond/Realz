@@ -94,9 +94,6 @@ ON CONFLICT (user_id, role) DO NOTHING;`;
           <Server className="h-5 w-5 text-primary" />
           <span>Settings &amp; Infrastructure</span>
         </h1>
-        <p className="text-xs text-muted-foreground mt-0.5">
-          Operational reference, active commercial pricing rules, and cloud infrastructure diagnostics.
-        </p>
       </div>
 
       {/* 2-Column Diagnostics Grid */}

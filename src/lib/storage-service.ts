@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { adminStaging } from "@/lib/admin-staging";
 
 export type ImageValidationStatus = "valid" | "warning" | "rejected";
 
@@ -281,6 +282,33 @@ class SupabaseImageStorageService implements ImageStorageService {
       ? `products/${options.productId}/${cleanBaseName}.${cleanExt}`
       : `${folder}/${cleanBaseName}.${cleanExt}`;
 
+    if (adminStaging.shouldStage()) {
+      const blobUrl = URL.createObjectURL(file);
+      adminStaging.stage({
+        type: "storage.upload",
+        scope: "storage",
+        label: `Upload artwork "${file.name}"`,
+        applyOverlay: () => {
+          // Preview uses blobUrl directly in staged product/pack records
+        },
+        commit: async (ctx) => {
+          const resolvedOptions = options?.productId
+            ? { ...options, productId: ctx.resolveProductId(options.productId) }
+            : options;
+          const uploaded = await this.uploadImage(file, resolvedOptions);
+          ctx.blobUrlMap.set(blobUrl, {
+            publicUrl: uploaded.publicUrl,
+            storageKey: uploaded.storageKey,
+          });
+        },
+      });
+      return {
+        publicUrl: blobUrl,
+        storageKey,
+        validation,
+      };
+    }
+
     const { error: uploadErr } = await supabase.storage.from(this.bucketName).upload(storageKey, file, {
       contentType: file.type,
       upsert: true,
@@ -332,6 +360,19 @@ class SupabaseImageStorageService implements ImageStorageService {
   async deleteImage(storageKeyOrUrl: string): Promise<void> {
     const key = this.extractStorageKey(storageKeyOrUrl);
     if (!key) return;
+
+    if (adminStaging.shouldStage()) {
+      adminStaging.stage({
+        type: "storage.delete",
+        scope: "storage",
+        label: `Delete storage file "${key.split("/").pop() || key}"`,
+        applyOverlay: () => {},
+        commit: async () => {
+          await this.deleteImage(key);
+        },
+      });
+      return;
+    }
 
     const { error } = await supabase.storage.from(this.bucketName).remove([key]);
     if (error) {

@@ -3,6 +3,14 @@ import type { Database } from "@/integrations/supabase/types";
 import { imageStorageService } from "./storage-service";
 import { DEFAULT_SUBCATEGORIES } from "./queries";
 import { extractErrorMessage } from "./utils";
+import {
+  adminStaging,
+  applyAdminProductsOverlay,
+  applyCategoriesOverlay,
+  applyOrdersOverlay,
+  applyPacksOverlay,
+  applySubcategoriesOverlay,
+} from "@/lib/admin-staging";
 
 export type OrderStatus =
   | "pending"
@@ -154,10 +162,10 @@ export async function fetchAdminStats(): Promise<AdminStats> {
     .filter((o) => o.status !== "cancelled" && o.status !== "failed")
     .reduce((acc, o) => acc + (Number(o.total_price) || 0), 0);
 
-  // Fetch products safely without hardcoding newly added columns
+  // Fetch products safely with category active status
   const { data: products, error: pErr } = await supabase
     .from("products")
-    .select("*");
+    .select("id, status, is_active, stock_quantity, categories(is_active)");
 
   if (pErr) throw pErr;
 
@@ -167,7 +175,15 @@ export async function fetchAdminStats(): Promise<AdminStats> {
   let lowStockProducts = 0;
   let outOfStockProducts = 0;
 
-  for (const p of products || []) {
+  for (const p of (products as unknown as Array<{
+    id: number;
+    status?: string | null;
+    is_active?: boolean | null;
+    stock_quantity?: number | null;
+    categories?: { is_active?: boolean | null } | null;
+  }>) || []) {
+    if (p.categories && p.categories.is_active === false) continue;
+
     const status = p.status || (p.is_active === false ? "archived" : "published");
     const stock = p.stock_quantity ?? 100;
 
@@ -186,10 +202,13 @@ export async function fetchAdminStats(): Promise<AdminStats> {
     }
   }
 
-  // Categories count
-  const { count: catCount, error: cErr } = await supabase
+  // Active categories count
+  const { data: catRows, error: cErr } = await supabase
     .from("categories")
-    .select("*", { count: "exact", head: true });
+    .select("id, is_active");
+  const activeCatCount = cErr
+    ? 0
+    : (catRows || []).filter((c) => c.is_active !== false).length;
 
   return {
     totalOrders,
@@ -202,7 +221,7 @@ export async function fetchAdminStats(): Promise<AdminStats> {
     archivedProducts,
     lowStockProducts,
     outOfStockProducts,
-    totalCategories: cErr ? 0 : catCount ?? 0,
+    totalCategories: activeCatCount,
   };
 }
 
@@ -296,12 +315,33 @@ export async function fetchAdminProducts(params: {
   const ascending = params.sortOrder === "asc";
   query = query.order(sortCol, { ascending });
 
-  query = query.range(from, to);
+  const hasStaged = adminStaging.getCount() > 0;
+  if (!hasStaged) {
+    query = query.range(from, to);
+  }
 
   const { data, count, error } = await query;
   if (error) throw error;
 
   let prods = (data as unknown as AdminProduct[]) || [];
+  if (hasStaged) {
+    prods = applyAdminProductsOverlay(prods, adminStaging.getOverlay());
+    if (params.categoryId && params.categoryId !== "ALL") {
+      prods = prods.filter((p) => p.category_id === params.categoryId);
+    }
+    if (params.subcategoryId && params.subcategoryId !== "ALL") {
+      prods = prods.filter((p) => p.subcategory_id === params.subcategoryId);
+    }
+    if (params.search && params.search.trim().length > 0) {
+      const term = params.search.trim().toLowerCase();
+      prods = prods.filter((p) => p.title.toLowerCase().includes(term) || String(p.id) === term);
+    }
+  }
+
+  // Exclude products from deactivated categories unless filtering a specific category or archived bin
+  if ((!params.categoryId || params.categoryId === "ALL") && params.statusFilter !== "archived") {
+    prods = prods.filter((p) => p.categories?.is_active !== false);
+  }
 
   // Client-side filtering for schema resiliency (status, stock, incomplete)
   if (params.statusFilter && params.statusFilter !== "ALL") {
@@ -331,8 +371,8 @@ export async function fetchAdminProducts(params: {
   }
 
   return {
-    products: prods,
-    totalCount: count ?? prods.length,
+    products: hasStaged ? prods.slice(from, to + 1) : prods,
+    totalCount: hasStaged ? prods.length : (count ?? prods.length),
   };
 }
 
@@ -351,6 +391,48 @@ export async function createProduct(payload: {
 }): Promise<AdminProduct> {
   const targetStatus = payload.status || "published";
   const isActive = targetStatus === "published";
+
+  if (adminStaging.shouldStage()) {
+    const tempId = adminStaging.nextTempId();
+    const now = new Date().toISOString();
+    const stagedProduct: AdminProduct = {
+      id: tempId,
+      title: payload.title.trim(),
+      category_id: payload.category_id,
+      subcategory_id: payload.subcategory_id ?? null,
+      image_url: payload.image_url.trim(),
+      image_storage_key: payload.image_storage_key ?? null,
+      description: payload.description?.trim() ?? null,
+      stock_quantity: payload.stock_quantity ?? 100,
+      price: payload.price ?? 15.5,
+      cost_price: payload.cost_price ?? 6.0,
+      status: targetStatus,
+      is_active: isActive,
+      created_at: now,
+      updated_at: now,
+    };
+
+    adminStaging.stage({
+      type: "product.create",
+      scope: "stickers",
+      label: `Add sticker "${stagedProduct.title}"`,
+      applyOverlay: (overlay) => {
+        overlay.productsCreated.push(stagedProduct);
+      },
+      commit: async (ctx) => {
+        const resolvedImg = ctx.resolveImageUrl(payload.image_url, payload.image_storage_key);
+        const real = await createProduct({
+          ...payload,
+          category_id: ctx.resolveCategoryId(payload.category_id),
+          subcategory_id: ctx.resolveSubcategoryId(payload.subcategory_id),
+          image_url: resolvedImg.image_url,
+          image_storage_key: resolvedImg.image_storage_key ?? undefined,
+        });
+        ctx.productIdMap.set(tempId, real.id);
+      },
+    });
+    return stagedProduct;
+  }
 
   // Build insert payload adaptively
   const insertPayload: Record<string, unknown> = {
@@ -466,6 +548,34 @@ export async function updateProduct(
     is_active?: boolean;
   },
 ): Promise<AdminProduct> {
+  if (adminStaging.shouldStage()) {
+    const now = new Date().toISOString();
+    adminStaging.stage({
+      type: "product.update",
+      scope: "stickers",
+      label: `Update sticker ${payload.title ? `"${payload.title}"` : `#${id}`}`,
+      applyOverlay: (overlay) => {
+        overlay.productsUpdated[id] = {
+          ...(overlay.productsUpdated[id] || {}),
+          ...payload,
+          updated_at: now,
+        };
+      },
+      commit: async (ctx) => {
+        const resolvedImg = payload.image_url
+          ? ctx.resolveImageUrl(payload.image_url, payload.image_storage_key)
+          : null;
+        await updateProduct(ctx.resolveProductId(id), {
+          ...payload,
+          ...(payload.category_id !== undefined ? { category_id: ctx.resolveCategoryId(payload.category_id) } : {}),
+          ...(payload.subcategory_id !== undefined ? { subcategory_id: ctx.resolveSubcategoryId(payload.subcategory_id) } : {}),
+          ...(resolvedImg ? { image_url: resolvedImg.image_url, image_storage_key: resolvedImg.image_storage_key } : {}),
+        });
+      },
+    });
+    return { id, ...payload } as unknown as AdminProduct;
+  }
+
   let previousStock: number | undefined;
   if (payload.stock_quantity !== undefined) {
     try {
@@ -590,6 +700,26 @@ export async function deleteOrArchiveProduct(
  * Move a sticker to the Bin (sets status to archived, is_active to false).
  */
 export async function moveToBin(id: number): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "product.bin",
+      scope: "stickers",
+      label: `Move sticker #${id} to Bin`,
+      applyOverlay: (overlay) => {
+        overlay.productsUpdated[id] = {
+          ...(overlay.productsUpdated[id] || {}),
+          status: "archived",
+          is_active: false,
+          updated_at: new Date().toISOString(),
+        };
+      },
+      commit: async (ctx) => {
+        await moveToBin(ctx.resolveProductId(id));
+      },
+    });
+    return;
+  }
+
   await updateProduct(id, { status: "archived", is_active: false });
   await recordAuditLog("MOVE_TO_BIN", "products", String(id), {
     action: "Moved sticker to Recycle Bin",
@@ -600,6 +730,26 @@ export async function moveToBin(id: number): Promise<void> {
  * Restore a sticker from the Bin (sets status to published, is_active to true).
  */
 export async function restoreFromBin(id: number): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "product.restore",
+      scope: "stickers",
+      label: `Restore sticker #${id} from Bin`,
+      applyOverlay: (overlay) => {
+        overlay.productsUpdated[id] = {
+          ...(overlay.productsUpdated[id] || {}),
+          status: "published",
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        };
+      },
+      commit: async (ctx) => {
+        await restoreFromBin(ctx.resolveProductId(id));
+      },
+    });
+    return;
+  }
+
   await updateProduct(id, { status: "published", is_active: true });
   await recordAuditLog("RESTORE_FROM_BIN", "products", String(id), {
     action: "Restored sticker from Recycle Bin to catalogue",
@@ -610,6 +760,19 @@ export async function restoreFromBin(id: number): Promise<void> {
  * Fetch all stickers currently in the Bin.
  */
 export async function fetchBinProducts(): Promise<AdminProduct[]> {
+  if (adminStaging.getCount() > 0) {
+    const { data, error } = await supabase
+      .from("products")
+      .select("*, categories(*)")
+      .order("updated_at", { ascending: false });
+    if (error) throw error;
+    const all = applyAdminProductsOverlay(
+      (data as unknown as AdminProduct[]) || [],
+      adminStaging.getOverlay(),
+    );
+    return all.filter((p) => p.status === "archived" || p.is_active === false);
+  }
+
   const { data, error } = await supabase
     .from("products")
     .select("*, categories(*)")
@@ -624,6 +787,11 @@ export async function fetchBinProducts(): Promise<AdminProduct[]> {
  * Fetch count of items in the Bin.
  */
 export async function fetchBinCount(): Promise<number> {
+  if (adminStaging.getCount() > 0) {
+    const binItems = await fetchBinProducts();
+    return binItems.length;
+  }
+
   const { count, error } = await supabase
     .from("products")
     .select("*", { count: "exact", head: true })
@@ -640,6 +808,23 @@ export async function fetchBinCount(): Promise<number> {
  * 3. Permanently deletes the artwork image from Supabase Storage.
  */
 export async function permanentlyDeleteProduct(id: number): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "product.delete",
+      scope: "stickers",
+      label: `Permanently delete sticker #${id}`,
+      applyOverlay: (overlay) => {
+        overlay.productsDeleted.add(id);
+      },
+      commit: async (ctx) => {
+        const realId = ctx.resolveProductId(id);
+        if (realId < 0) return; // Staged-only product that was deleted before publish
+        await permanentlyDeleteProduct(realId);
+      },
+    });
+    return;
+  }
+
   // 1. Fetch product details to retrieve storage key / image url
   const { data: prod, error: pErr } = await supabase
     .from("products")
@@ -687,6 +872,22 @@ export async function permanentlyDeleteProduct(id: number): Promise<void> {
  * Empty the Bin: permanently deletes all trashed stickers and their storage assets.
  */
 export async function emptyBin(): Promise<{ deletedCount: number }> {
+  if (adminStaging.shouldStage()) {
+    const trashed = await fetchBinProducts();
+    adminStaging.stage({
+      type: "product.emptyBin",
+      scope: "stickers",
+      label: `Empty Recycle Bin (${trashed.length} items)`,
+      applyOverlay: (overlay) => {
+        overlay.emptyBinActive = true;
+      },
+      commit: async () => {
+        await emptyBin();
+      },
+    });
+    return { deletedCount: trashed.length };
+  }
+
   const trashed = await fetchBinProducts();
   let count = 0;
   for (const item of trashed) {
@@ -771,6 +972,12 @@ export async function fetchAdminCategories(): Promise<AdminCategory[]> {
 
   if (cErr) throw cErr;
 
+  const activeCatsBase = (cats || []).filter((c) => c.is_active !== false);
+  const overlay = adminStaging.getCount() > 0 ? adminStaging.getOverlay() : null;
+  const activeCats = overlay
+    ? applyCategoriesOverlay(activeCatsBase, overlay).filter((c) => c.is_active !== false)
+    : activeCatsBase;
+
   const { data: prods, error: pErr } = await supabase
     .from("products")
     .select("id, category_id, image_url, status, is_active")
@@ -780,28 +987,32 @@ export async function fetchAdminCategories(): Promise<AdminCategory[]> {
   const draftCounts: Record<number, number> = {};
   const previews: Record<number, string[]> = {};
 
-  if (!pErr && prods) {
-    for (const p of prods) {
-      const isArchived = p.status === "archived" || p.is_active === false;
-      if (isArchived) continue;
+  const finalProds = !pErr && prods
+    ? overlay
+      ? applyAdminProductsOverlay(prods as unknown as AdminProduct[], overlay)
+      : prods
+    : [];
 
-      const catId = p.category_id;
-      counts[catId] = (counts[catId] || 0) + 1;
+  for (const p of finalProds) {
+    const isArchived = p.status === "archived" || p.is_active === false;
+    if (isArchived) continue;
 
-      if (p.status === "draft") {
-        draftCounts[catId] = (draftCounts[catId] || 0) + 1;
-      }
+    const catId = p.category_id;
+    counts[catId] = (counts[catId] || 0) + 1;
 
-      if (p.image_url) {
-        if (!previews[catId]) previews[catId] = [];
-        if (previews[catId].length < 3) {
-          previews[catId].push(p.image_url);
-        }
+    if (p.status === "draft") {
+      draftCounts[catId] = (draftCounts[catId] || 0) + 1;
+    }
+
+    if (p.image_url) {
+      if (!previews[catId]) previews[catId] = [];
+      if (previews[catId].length < 3) {
+        previews[catId].push(p.image_url);
       }
     }
   }
 
-  return (cats || []).map((c) => ({
+  return activeCats.map((c) => ({
     ...c,
     product_count: counts[c.id] || 0,
     draft_count: draftCounts[c.id] || 0,
@@ -814,6 +1025,32 @@ export async function updateMultipleProductsStatus(
   status: ProductStatus,
 ): Promise<void> {
   const isActive = status === "published";
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "product.bulkStatus",
+      scope: "stickers",
+      label: `Set ${productIds.length} sticker(s) to "${status}"`,
+      applyOverlay: (overlay) => {
+        const now = new Date().toISOString();
+        for (const id of productIds) {
+          overlay.productsUpdated[id] = {
+            ...(overlay.productsUpdated[id] || {}),
+            status,
+            is_active: isActive,
+            updated_at: now,
+          };
+        }
+      },
+      commit: async (ctx) => {
+        await updateMultipleProductsStatus(
+          productIds.map((id) => ctx.resolveProductId(id)),
+          status,
+        );
+      },
+    });
+    return;
+  }
+
   const { error } = await supabase
     .from("products")
     .update({ status, is_active: isActive })
@@ -841,6 +1078,37 @@ export async function createCategory(
     slug?.trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]+/g, "") ||
     cleanName.toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]+/g, "");
 
+  if (adminStaging.shouldStage()) {
+    const tempId = adminStaging.nextTempId();
+    const now = new Date().toISOString();
+    const stagedCat: Database["public"]["Tables"]["categories"]["Row"] = {
+      id: tempId,
+      name: cleanName,
+      slug: cleanSlug,
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    };
+    adminStaging.stage({
+      type: "category.create",
+      scope: "categories",
+      label: `Create category "${cleanName}"`,
+      applyOverlay: (overlay) => {
+        overlay.categoriesCreated.push({
+          ...stagedCat,
+          product_count: 0,
+          draft_count: 0,
+          previews: [],
+        });
+      },
+      commit: async (ctx) => {
+        const real = await createCategory(name, slug);
+        ctx.categoryIdMap.set(tempId, real.id);
+      },
+    });
+    return stagedCat;
+  }
+
   const { data, error } = await supabase
     .from("categories")
     .insert({ name: cleanName, slug: cleanSlug, is_active: true })
@@ -867,6 +1135,25 @@ export async function updateCategory(
   id: number,
   payload: { name?: string; slug?: string; is_active?: boolean },
 ): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "category.update",
+      scope: "categories",
+      label: `Update category ${payload.name ? `"${payload.name}"` : `#${id}`}`,
+      applyOverlay: (overlay) => {
+        overlay.categoriesUpdated[id] = {
+          ...(overlay.categoriesUpdated[id] || {}),
+          ...payload,
+          updated_at: new Date().toISOString(),
+        };
+      },
+      commit: async (ctx) => {
+        await updateCategory(ctx.resolveCategoryId(id), payload);
+      },
+    });
+    return;
+  }
+
   const updateData: Record<string, unknown> = {};
   if (payload.name !== undefined) updateData.name = payload.name.trim().toLowerCase();
   if (payload.slug !== undefined) updateData.slug = payload.slug.trim().toLowerCase();
@@ -882,6 +1169,49 @@ export async function safeDeleteCategory(
   id: number,
   reassignToCategoryId?: number,
 ): Promise<{ reassignedCount: number; action: "deleted" | "reassigned" }> {
+  if (adminStaging.shouldStage()) {
+    const res = await fetchAdminProducts({ categoryId: id, pageSize: 500 });
+    const productCount = res.products.length;
+    if (productCount > 0 && (!reassignToCategoryId || reassignToCategoryId === id)) {
+      throw new Error(
+        `Cannot delete category: ${productCount} active products are currently assigned to it. Please select a replacement category to reassign them before deletion.`,
+      );
+    }
+
+    adminStaging.stage({
+      type: "category.delete",
+      scope: "categories",
+      label:
+        productCount > 0
+          ? `Delete category #${id} & reassign ${productCount} stickers`
+          : `Delete category #${id}`,
+      applyOverlay: (overlay) => {
+        if (productCount > 0 && reassignToCategoryId) {
+          for (const p of res.products) {
+            overlay.productsUpdated[p.id] = {
+              ...(overlay.productsUpdated[p.id] || {}),
+              category_id: reassignToCategoryId,
+            };
+          }
+        }
+        overlay.categoriesDeleted.add(id);
+      },
+      commit: async (ctx) => {
+        const realId = ctx.resolveCategoryId(id);
+        if (realId < 0) return;
+        const realReassign = reassignToCategoryId
+          ? ctx.resolveCategoryId(reassignToCategoryId)
+          : undefined;
+        await safeDeleteCategory(realId, realReassign);
+      },
+    });
+
+    return {
+      reassignedCount: productCount,
+      action: productCount > 0 ? "reassigned" : "deleted",
+    };
+  }
+
   // 1. Check for assigned products
   const { data: prods, error: pErr } = await supabase
     .from("products")
@@ -977,7 +1307,10 @@ export async function fetchAdminSubcategories(categoryId?: number | unknown): Pr
       // Ignore
     }
 
-    return (finalSubs || []).map((s) => {
+    const overlay = adminStaging.getCount() > 0 ? adminStaging.getOverlay() : null;
+    const mergedSubs = overlay ? applySubcategoriesOverlay(finalSubs || [], overlay, numCategoryId) : (finalSubs || []);
+
+    return mergedSubs.map((s) => {
       const count = prods.filter((p) => p.image_storage_key?.includes(`/${s.slug}/`)).length;
       return {
         ...s,
@@ -999,6 +1332,30 @@ export async function createSubcategory(
   const cleanSlug =
     slug?.trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]+/g, "") ||
     cleanName.toLowerCase().replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]+/g, "");
+
+  if (adminStaging.shouldStage()) {
+    const tempId = adminStaging.nextTempId();
+    const stagedSub: Subcategory = {
+      id: tempId,
+      category_id: categoryId,
+      name: cleanName,
+      slug: cleanSlug,
+      product_count: 0,
+    };
+    adminStaging.stage({
+      type: "subcategory.create",
+      scope: "categories",
+      label: `Create subcategory "${cleanName}"`,
+      applyOverlay: (overlay) => {
+        overlay.subcategoriesCreated.push(stagedSub);
+      },
+      commit: async (ctx) => {
+        const real = await createSubcategory(ctx.resolveCategoryId(categoryId), name, slug, categorySlug);
+        ctx.subcategoryIdMap.set(tempId, real.id);
+      },
+    });
+    return stagedSub;
+  }
 
   // Initialize storage folder if categorySlug provided
   if (categorySlug) {
@@ -1050,6 +1407,23 @@ export async function createSubcategory(
 }
 
 export async function deleteSubcategory(id: number): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "subcategory.delete",
+      scope: "categories",
+      label: `Delete subcategory #${id}`,
+      applyOverlay: (overlay) => {
+        overlay.subcategoriesDeleted.add(id);
+      },
+      commit: async (ctx) => {
+        const realId = ctx.resolveSubcategoryId(id);
+        if (!realId || realId < 0) return;
+        await deleteSubcategory(realId);
+      },
+    });
+    return;
+  }
+
   try {
     await supabase.from("subcategories").delete().eq("id", id);
   } catch {
@@ -1081,6 +1455,28 @@ export async function adjustInventory(
   delta: number,
   reason: string,
 ): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    const res = await fetchAdminProducts({ pageSize: 500 });
+    const existing = res.products.find((p) => p.id === productId);
+    const current = existing?.stock_quantity ?? 100;
+    const nextStock = Math.max(0, current + delta);
+    adminStaging.stage({
+      type: "inventory.adjust",
+      scope: "inventory",
+      label: `Adjust stock for #${productId} (${delta >= 0 ? `+${delta}` : delta}: ${reason})`,
+      applyOverlay: (overlay) => {
+        overlay.productsUpdated[productId] = {
+          ...(overlay.productsUpdated[productId] || {}),
+          stock_quantity: nextStock,
+        };
+      },
+      commit: async (ctx) => {
+        await adjustInventory(ctx.resolveProductId(productId), delta, reason);
+      },
+    });
+    return;
+  }
+
   // 1. Try atomic adjust_product_inventory RPC
   try {
     const rpcFn = supabase.rpc as unknown as (
@@ -1197,8 +1593,14 @@ export async function fetchOrders(params: {
   const { data, count, error } = await query;
   if (error) throw error;
 
+  const rawOrders = (data as unknown as AdminOrder[]) || [];
+  const orders =
+    adminStaging.getCount() > 0
+      ? applyOrdersOverlay(rawOrders, adminStaging.getOverlay())
+      : rawOrders;
+
   return {
-    orders: (data as unknown as AdminOrder[]) || [],
+    orders,
     totalCount: count ?? 0,
   };
 }
@@ -1219,6 +1621,21 @@ export async function updateOrderStatus(
   newStatus: OrderStatus,
   notes = "",
 ): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "order.status",
+      scope: "orders",
+      label: `Update order ${orderId.slice(0, 8)} status -> ${newStatus}`,
+      applyOverlay: (overlay) => {
+        overlay.ordersUpdatedStatus[orderId] = newStatus;
+      },
+      commit: async () => {
+        await updateOrderStatus(orderId, newStatus, notes);
+      },
+    });
+    return;
+  }
+
   // 1. Try atomic update_order_status RPC
   try {
     const rpcFn = supabase.rpc as unknown as (
@@ -1250,6 +1667,23 @@ export async function updateMultipleOrdersStatus(
   newStatus: OrderStatus,
 ): Promise<void> {
   if (orderIds.length === 0) return;
+
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "order.bulkStatus",
+      scope: "orders",
+      label: `Update ${orderIds.length} order(s) -> ${newStatus}`,
+      applyOverlay: (overlay) => {
+        for (const oid of orderIds) {
+          overlay.ordersUpdatedStatus[oid] = newStatus;
+        }
+      },
+      commit: async () => {
+        await updateMultipleOrdersStatus(orderIds, newStatus);
+      },
+    });
+    return;
+  }
 
   const { error } = await supabase
     .from("orders")
@@ -1445,6 +1879,160 @@ export async function fetchProductPerformanceLeaderboard(): Promise<ProductPerfo
   });
 }
 
+export type TopSellingBreakdown = {
+  topProducts: {
+    id: number;
+    title: string;
+    imageUrl: string | null;
+    categoryName: string;
+    unitsSold: number;
+    revenue: number;
+  }[];
+  topCategories: {
+    id: number;
+    name: string;
+    unitsSold: number;
+    revenue: number;
+  }[];
+  topPacks: {
+    id: string;
+    title: string;
+    stickerCount: number;
+    unitsSold: number;
+    revenue: number;
+  }[];
+};
+
+export async function fetchTopSellingBreakdown(): Promise<TopSellingBreakdown> {
+  const [{ data: orders }, { data: prods }, { data: cats }, { data: packs }] = await Promise.all([
+    supabase
+      .from("orders")
+      .select("id, status, order_items(quantity, unit_price, product_id)"),
+    supabase
+      .from("products")
+      .select("id, title, image_url, category_id, status, is_active, categories(name, is_active)"),
+    supabase
+      .from("categories")
+      .select("id, name, is_active"),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (supabase as any)
+      .from("sticker_packs")
+      .select("id, title, slug, price, sticker_ids, status"),
+  ]);
+
+  const prodStats: Record<number, { unitsSold: number; revenue: number }> = {};
+  const orderProductSets: { productIds: Set<number>; qtyByProduct: Record<number, number> }[] = [];
+
+  for (const o of orders || []) {
+    if (o.status === "cancelled" || o.status === "failed") continue;
+    const pSet = new Set<number>();
+    const qtyMap: Record<number, number> = {};
+    for (const it of o.order_items || []) {
+      if (!it.product_id) continue;
+      const qty = Number(it.quantity) || 0;
+      const price = Number(it.unit_price) || 15.5;
+      if (!prodStats[it.product_id]) {
+        prodStats[it.product_id] = { unitsSold: 0, revenue: 0 };
+      }
+      prodStats[it.product_id].unitsSold += qty;
+      prodStats[it.product_id].revenue += qty * price;
+      pSet.add(it.product_id);
+      qtyMap[it.product_id] = (qtyMap[it.product_id] || 0) + qty;
+    }
+    orderProductSets.push({ productIds: pSet, qtyByProduct: qtyMap });
+  }
+
+  const catStats: Record<number, { name: string; unitsSold: number; revenue: number }> = {};
+  for (const c of cats || []) {
+    if (c.is_active === false) continue;
+    catStats[c.id] = { name: c.name, unitsSold: 0, revenue: 0 };
+  }
+
+  const typedProds = (prods as unknown as Array<{
+    id: number;
+    title: string;
+    image_url?: string | null;
+    category_id: number;
+    status?: string | null;
+    is_active?: boolean | null;
+    categories?: { name?: string; is_active?: boolean | null } | null;
+  }>) || [];
+
+  const topProducts = typedProds
+    .filter((p) => p.categories?.is_active !== false && p.status !== "archived" && p.is_active !== false)
+    .map((p) => {
+      const s = prodStats[p.id] || { unitsSold: 0, revenue: 0 };
+      if (catStats[p.category_id]) {
+        catStats[p.category_id].unitsSold += s.unitsSold;
+        catStats[p.category_id].revenue += s.revenue;
+      }
+      return {
+        id: p.id,
+        title: p.title,
+        imageUrl: p.image_url || null,
+        categoryName: p.categories?.name || "Uncategorized",
+        unitsSold: s.unitsSold,
+        revenue: Math.round(s.revenue * 100) / 100,
+      };
+    })
+    .filter((p) => p.unitsSold > 0)
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+    .slice(0, 5);
+
+  const topCategories = Object.entries(catStats)
+    .map(([id, val]) => ({
+      id: Number(id),
+      name: val.name,
+      unitsSold: val.unitsSold,
+      revenue: Math.round(val.revenue * 100) / 100,
+    }))
+    .filter((c) => c.unitsSold > 0)
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+    .slice(0, 5);
+
+  const customPacks = ((packs as Array<{
+    id: string;
+    title: string;
+    slug: string;
+    price?: number;
+    sticker_ids?: number[];
+    status?: string;
+  }>) || []).filter(
+    (pk) =>
+      pk.id !== TRENDING_PACK_ID &&
+      pk.slug !== "trending-picks" &&
+      pk.id !== SHOWCASE_PACK_ID &&
+      pk.slug !== SHOWCASE_PACK_SLUG,
+  );
+
+  const topPacks = customPacks
+    .map((pk) => {
+      const ids = pk.sticker_ids || [];
+      let packUnits = 0;
+      if (ids.length > 0) {
+        for (const ord of orderProductSets) {
+          if (ids.every((id) => ord.productIds.has(id))) {
+            const minQty = Math.min(...ids.map((id) => ord.qtyByProduct[id] || 0));
+            packUnits += minQty;
+          }
+        }
+      }
+      const packPrice = Number(pk.price) || 0;
+      return {
+        id: pk.id,
+        title: pk.title,
+        stickerCount: ids.length,
+        unitsSold: packUnits,
+        revenue: Math.round(packUnits * packPrice * 100) / 100,
+      };
+    })
+    .filter((pk) => pk.unitsSold > 0)
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+    .slice(0, 5);
+
+  return { topProducts, topCategories, topPacks };
+}
+
 // ------------------------------------------------------------------------------
 // STICKER PACKS & BUNDLES
 // ------------------------------------------------------------------------------
@@ -1558,7 +2146,12 @@ export async function fetchAdminPacks(): Promise<StickerPack[]> {
   }
 
   // Populate stickers and calculate compare_at_price if not defined
-  return rawPacks.map((pack) => {
+  const overlayedPacks =
+    adminStaging.getCount() > 0
+      ? applyPacksOverlay(rawPacks, adminStaging.getOverlay())
+      : rawPacks;
+
+  return overlayedPacks.map((pack) => {
     const matchedStickers = pack.sticker_ids
       .map((id) => productMap.get(id))
       .filter((s): s is AdminProduct => !!s);
@@ -1615,6 +2208,29 @@ export async function createPack(payload: {
     updated_at: now,
   };
 
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "pack.create",
+      scope: "packs",
+      label: `Create pack "${cleanTitle}" (${payload.sticker_ids.length} stickers)`,
+      applyOverlay: (overlay) => {
+        overlay.packsCreated.push(newPack);
+      },
+      commit: async (ctx) => {
+        const resolvedImg = payload.cover_image_url
+          ? ctx.resolveImageUrl(payload.cover_image_url)
+          : null;
+        const real = await createPack({
+          ...payload,
+          cover_image_url: resolvedImg ? resolvedImg.image_url : payload.cover_image_url,
+          sticker_ids: payload.sticker_ids.map((sid) => ctx.resolveProductId(sid)),
+        });
+        ctx.packIdMap.set(id, real.id);
+      },
+    });
+    return newPack;
+  }
+
   // 1. Try Supabase
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1654,6 +2270,48 @@ export async function updatePack(
   id: string,
   payload: Partial<Omit<StickerPack, "id" | "created_at" | "stickers">>,
 ): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    const isTrending = id === TRENDING_PACK_ID;
+    const isShowcase = id === SHOWCASE_PACK_ID;
+    const label = isTrending
+      ? `Update Trending Drops (${payload.sticker_ids?.length ?? 0} stickers)`
+      : isShowcase
+      ? `Update Showcase Surfaces (${payload.sticker_ids?.length ?? 0} stickers)`
+      : `Update pack ${payload.title ? `"${payload.title}"` : id}`;
+
+    adminStaging.stage({
+      type: isTrending ? "trending.update" : isShowcase ? "showcase.update" : "pack.update",
+      scope: isTrending || isShowcase ? "trending" : "packs",
+      label,
+      applyOverlay: (overlay) => {
+        overlay.packsUpdated[id] = {
+          ...(overlay.packsUpdated[id] || {}),
+          ...payload,
+          updated_at: new Date().toISOString(),
+        };
+        if (isTrending && payload.sticker_ids) {
+          overlay.trendingIds = payload.sticker_ids;
+        }
+        if (isShowcase && payload.sticker_ids) {
+          overlay.showcaseIds = payload.sticker_ids;
+        }
+      },
+      commit: async (ctx) => {
+        const resolvedImg = payload.cover_image_url
+          ? ctx.resolveImageUrl(payload.cover_image_url)
+          : null;
+        await updatePack(ctx.resolvePackId(id), {
+          ...payload,
+          ...(resolvedImg ? { cover_image_url: resolvedImg.image_url } : {}),
+          ...(payload.sticker_ids
+            ? { sticker_ids: payload.sticker_ids.map((sid) => ctx.resolveProductId(sid)) }
+            : {}),
+        });
+      },
+    });
+    return;
+  }
+
   const now = new Date().toISOString();
   const updates: Record<string, unknown> = { ...payload, updated_at: now };
 
@@ -1674,6 +2332,22 @@ export async function updatePack(
 }
 
 export async function deletePack(id: string): Promise<void> {
+  if (adminStaging.shouldStage()) {
+    adminStaging.stage({
+      type: "pack.delete",
+      scope: "packs",
+      label: `Delete pack ${id}`,
+      applyOverlay: (overlay) => {
+        overlay.packsDeleted.add(id);
+      },
+      commit: async (ctx) => {
+        const realId = ctx.resolvePackId(id);
+        await deletePack(realId);
+      },
+    });
+    return;
+  }
+
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (supabase as any).from("sticker_packs").delete().eq("id", id);

@@ -307,9 +307,6 @@ export default function AdminOrders() {
               </span>
             )}
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Voice confirmations, gang-run vinyl cutter dispatch, and delivery tracking.
-          </p>
         </div>
 
         {/* Quick operational indicator */}
@@ -397,14 +394,14 @@ export default function AdminOrders() {
                       )}
                     </button>
                   </th>
+                  <th className="py-3 px-3 font-medium">Date</th>
                   <th className="py-3 px-3 font-medium">Order Ref</th>
                   <th className="py-3 px-3 font-medium">Customer</th>
-                  <th className="py-3 px-3 font-medium">Telephone / WhatsApp</th>
-                  <th className="py-3 px-3 font-medium">Delivery Destination</th>
-                  <th className="py-3 px-3 font-medium">Stickers</th>
-                  <th className="py-3 px-3 font-medium">Total</th>
+                  <th className="py-3 px-3 font-medium">Location</th>
+                  <th className="py-3 px-3 font-medium">Contact</th>
+                  <th className="py-3 px-3 font-medium">Units Sold</th>
+                  <th className="py-3 px-3 font-medium">Price</th>
                   <th className="py-3 px-3 font-medium">Stage</th>
-                  <th className="py-3 px-3 font-medium">Placed</th>
                   <th className="py-3 px-3 text-right font-medium">Triage / Actions</th>
                 </tr>
               </thead>
@@ -454,6 +451,11 @@ export default function AdminOrders() {
                         </button>
                       </td>
 
+                      {/* Date */}
+                      <td className="py-3 px-3 text-muted-foreground text-[11px] whitespace-nowrap">
+                        {dateStr}
+                      </td>
+
                       {/* Order Ref */}
                       <td className="py-3 px-3 font-mono font-medium text-foreground">
                         #{String(order.id).substring(0, 8)}
@@ -464,7 +466,12 @@ export default function AdminOrders() {
                         {order.customer_name || "Guest Customer"}
                       </td>
 
-                      {/* Phone & Direct Chat Trigger */}
+                      {/* Location */}
+                      <td className="py-3 px-3 text-muted-foreground truncate max-w-[160px]">
+                        {order.delivery_place || "—"}
+                      </td>
+
+                      {/* Contact */}
                       <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1.5">
                           <a
@@ -490,28 +497,18 @@ export default function AdminOrders() {
                         </div>
                       </td>
 
-                      {/* Delivery Area */}
-                      <td className="py-3 px-3 text-muted-foreground truncate max-w-[160px]">
-                        {order.delivery_place || "—"}
-                      </td>
-
-                      {/* Items Count */}
+                      {/* Units Sold */}
                       <td className="py-3 px-3 text-foreground font-mono">
                         {itemCount} units
                       </td>
 
-                      {/* Total Price */}
+                      {/* Price */}
                       <td className="py-3 px-3 font-mono font-medium text-foreground tabular-nums">
                         {formatPrice(Number(order.total_price || 0))}
                       </td>
 
                       {/* Status Badge */}
                       <td className="py-3 px-3">{getStatusBadge(order.status || "pending")}</td>
-
-                      {/* Placed Date */}
-                      <td className="py-3 px-3 text-muted-foreground text-[11px] whitespace-nowrap">
-                        {dateStr}
-                      </td>
 
                       {/* Adaptive Row Actions */}
                       <td className="py-3 px-3 text-right" onClick={(e) => e.stopPropagation()}>

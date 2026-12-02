@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Package,
@@ -12,7 +12,6 @@ import {
   TrendingUp,
   Tag,
   Copy,
-  ExternalLink,
 } from "lucide-react";
 import {
   fetchAdminPacks,
@@ -26,25 +25,20 @@ import {
   removeStickerFromTrending,
   SHOWCASE_PACK_ID,
   SHOWCASE_PACK_SLUG,
-  createProduct,
   fetchAdminProducts,
   TRENDING_PACK_ID,
   type StickerPack,
   type ProductStatus,
-  type AdminProduct,
 } from "@/lib/admin-api";
 import TrendingSlotBoard from "@/components/admin/TrendingSlotBoard";
 import PackBuilderModal from "@/components/admin/PackBuilderModal";
 import TrendingPickerModal from "@/components/admin/TrendingPickerModal";
-import { imageStorageService } from "@/lib/storage-service";
-import { formatStickerTitleFromFilename } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 export default function AdminPacks() {
   const queryClient = useQueryClient();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Navigation tab: "trending" (Homepage Trending Drops) vs "all-packs" (Custom Packs)
   const [activeTab, setActiveTab] = useState<"trending" | "all-packs">("trending");
@@ -54,9 +48,6 @@ export default function AdminPacks() {
   const [editingPack, setEditingPack] = useState<StickerPack | null>(null);
   const [isTrendingPickerOpen, setIsTrendingPickerOpen] = useState(false);
   const [targetSlotIndex, setTargetSlotIndex] = useState<number | null>(null);
-
-  // Trending Upload State
-  const [isUploadingToTrending, setIsUploadingToTrending] = useState(false);
 
   // Search & Filter
   const [search, setSearch] = useState("");
@@ -169,54 +160,6 @@ export default function AdminPacks() {
     toast.success("Homepage Trending slots updated.");
   };
 
-  // Direct File Upload into Trending
-  const handleFilesUploadedToTrending = async (files: FileList | File[]) => {
-    const imageFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
-    if (imageFiles.length === 0) {
-      toast.error("Please drop valid image files (PNG, JPG, WEBP, SVG)");
-      return;
-    }
-
-    setIsUploadingToTrending(true);
-    let successCount = 0;
-
-    for (const file of imageFiles) {
-      try {
-        const uploadRes = await imageStorageService.uploadImage(file, { folder: "trending" });
-        const title = formatStickerTitleFromFilename(file.name);
-        const newProduct = await createProduct({
-          title,
-          category_id: 49134,
-          image_url: uploadRes.publicUrl,
-          image_storage_key: uploadRes.storageKey,
-          stock_quantity: 100,
-          price: 100,
-          cost_price: 6.0,
-          status: "published",
-        });
-        await addStickerToTrending(newProduct.id);
-        successCount++;
-      } catch (err) {
-        console.error("Failed to upload sticker to trending:", err);
-      }
-    }
-
-    setIsUploadingToTrending(false);
-    queryClient.invalidateQueries({ queryKey: ["admin-trending-pack"] });
-    queryClient.invalidateQueries({ queryKey: ["admin-sticker-packs"] });
-    queryClient.invalidateQueries({ queryKey: ["trending-sticker-ids"] });
-    queryClient.invalidateQueries({ queryKey: ["admin-products"] });
-    queryClient.invalidateQueries({ queryKey: ["products"] });
-
-    if (successCount > 0) {
-      toast.success(
-        `Added ${successCount} new sticker${successCount === 1 ? "" : "s"} directly to Homepage Trending!`,
-      );
-    } else {
-      toast.error("Failed to upload stickers to trending.");
-    }
-  };
-
   // Duplicate pack
   const handleDuplicate = async (pack: StickerPack) => {
     try {
@@ -263,36 +206,15 @@ export default function AdminPacks() {
   const trendingStickerIds = trendingPack?.sticker_ids || [];
 
   return (
-
     <div className="space-y-5 max-w-[1600px] mx-auto">
-      {/* Hidden File Input for Direct Upload */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            handleFilesUploadedToTrending(e.target.files);
-          }
-        }}
-      />
-
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <Package className="h-5 w-5 text-primary" />
-            <span>Sticker Packs &amp; Drops</span>
-          </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Homepage hero curation &amp; bundle releases
-          </p>
-        </div>
+        <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
+          <Package className="h-5 w-5 text-primary" />
+          <span>Sticker Packs</span>
+        </h1>
 
         <div className="flex items-center gap-2">
-          <LinkToStorefront />
           <button
             onClick={() => {
               setEditingPack(null);
@@ -355,8 +277,6 @@ export default function AdminPacks() {
             setIsTrendingPickerOpen(true);
           }}
           onRemoveSticker={handleRemoveFromTrending}
-          onUploadClick={() => fileInputRef.current?.click()}
-          isUploading={isUploadingToTrending}
         />
       )}
 
@@ -644,20 +564,5 @@ export default function AdminPacks() {
         onAssignToSlot={handleAssignToSlot}
       />
     </div>
-  );
-}
-
-function LinkToStorefront() {
-  return (
-    <a
-      href="/#trending-section"
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] transition-colors"
-      title="View Live Trending Section on Storefront"
-    >
-      <ExternalLink className="w-3.5 h-3.5" />
-      <span className="hidden sm:inline">View Live Storefront</span>
-    </a>
   );
 }

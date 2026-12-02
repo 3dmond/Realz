@@ -56,6 +56,7 @@ import StickerBinView from "@/components/admin/StickerBinView";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { cn, extractErrorMessage } from "@/lib/utils";
+import { supabase } from "@/integrations/supabase/client";
 
 interface AdminProductsProps {
   defaultView?: "catalogue" | "bin";
@@ -156,6 +157,40 @@ export default function AdminProducts({ defaultView }: AdminProductsProps = {}) 
     queryFn: fetchBinProducts,
     enabled: isBinView,
   });
+
+  // Realtime sync for categories & products DB changes
+  useEffect(() => {
+    const channel = supabase
+      .channel("admin-catalogue-sync")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "categories" },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "categories"] });
+          queryClient.invalidateQueries({ queryKey: ["categories"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "products" },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["admin-products"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "products"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
+          queryClient.invalidateQueries({ queryKey: ["products"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+          queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [queryClient]);
 
   // Sync with URL query parameter ?folder=<slug>
   useEffect(() => {
@@ -348,6 +383,8 @@ export default function AdminProducts({ defaultView }: AdminProductsProps = {}) 
       queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "categories"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
       setCreateCategoryOpen(false);
     },
     onError: (err: unknown) => {
@@ -591,6 +628,10 @@ export default function AdminProducts({ defaultView }: AdminProductsProps = {}) 
       toast.success("Empty category deleted");
       queryClient.invalidateQueries({ queryKey: ["admin-categories"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "categories"] });
+      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
     },
     onError: (err: unknown) => {
       toast.error(extractErrorMessage(err, "Failed to delete category"));
@@ -626,62 +667,25 @@ export default function AdminProducts({ defaultView }: AdminProductsProps = {}) 
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* BREADCRUMBS & TOP BAR */}
+      {/* TOP BAR */}
       {/* ------------------------------------------------------------- */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-4">
-        <div>
-          {/* Breadcrumbs */}
-          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <div className="flex items-center gap-2.5">
+          {(isBinView || activeCategory) && (
             <button
-              onClick={handleBackToRoot}
-              className={cn(
-                "flex items-center gap-1.5 transition-colors cursor-pointer",
-                activeCategory || isBinView ? "hover:text-foreground" : "text-foreground font-semibold",
-              )}
+              type="button"
+              onClick={
+                activeSubcategory
+                  ? handleBackToCategory
+                  : handleBackToRoot
+              }
+              className="p-1.5 rounded-md border border-white/[0.08] bg-white/[0.02] text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer"
+              title="Back"
             >
-              <Layers className="w-3.5 h-3.5 text-muted-foreground" />
-              <span>Stickers</span>
+              <ArrowLeft className="w-4 h-4" />
             </button>
-
-            {isBinView && (
-              <>
-                <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
-                <span className="flex items-center gap-1 text-rose-400 font-semibold">
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Recycle Bin</span>
-                </span>
-              </>
-            )}
-
-            {!isBinView && activeCategory && (
-              <>
-                <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
-                <button
-                  onClick={handleBackToCategory}
-                  className={cn(
-                    "flex items-center gap-1 transition-colors cursor-pointer",
-                    activeSubcategory ? "hover:text-foreground" : "text-foreground font-semibold",
-                  )}
-                >
-                  <Folder className="w-3.5 h-3.5 text-muted-foreground" />
-                  <span>{activeCategory.name}</span>
-                </button>
-              </>
-            )}
-
-            {!isBinView && activeCategory && activeSubcategory && (
-              <>
-                <ChevronRight className="w-3 h-3 text-muted-foreground/50" />
-                <span className="flex items-center gap-1 text-foreground font-semibold">
-                  <Folder className="w-3.5 h-3.5 text-muted-foreground" />
-                  <span>{activeSubcategory.name}</span>
-                </span>
-              </>
-            )}
-          </div>
-
-          {/* Heading */}
-          <h1 className="text-2xl font-bold tracking-tight text-foreground mt-1">
+          )}
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
             {isBinView
               ? "Recycle Bin"
               : activeSubcategory
@@ -690,15 +694,6 @@ export default function AdminProducts({ defaultView }: AdminProductsProps = {}) 
               ? activeCategory.name
               : "Sticker Catalogue"}
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {isBinView
-              ? `${binCount} stickers in bin • Soft-deleted from storefront`
-              : activeSubcategory
-              ? `stickers/${activeCategorySlug}/${activeSubcategory.slug}/ • ${displayProducts.length} stickers`
-              : activeCategory
-              ? `stickers/${activeCategorySlug}/ • ${products.length} stickers`
-              : "Organized by category folders. Select a folder to view and upload stickers."}
-          </p>
         </div>
 
         {/* Global Action Buttons */}

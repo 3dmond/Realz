@@ -1,5 +1,12 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import {
+  applyCategoriesOverlay,
+  applyPacksOverlay,
+  applyStorefrontProductsOverlay,
+  applySubcategoriesOverlay,
+  getDraftOverlayForPreview,
+} from "@/lib/admin-staging";
 
 export type Category = {
   id: number;
@@ -56,7 +63,7 @@ export async function fetchCategories(): Promise<Category[]> {
     .order("name", { ascending: true });
 
   if (error) throw error;
-  return ((data as DbCategory[]) || [])
+  const list = ((data as DbCategory[]) || [])
     .filter((c) => c.is_active !== false)
     .map((c) => ({
       ...c,
@@ -68,6 +75,10 @@ export async function fetchCategories(): Promise<Category[]> {
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, ""),
     }));
+
+  const overlay = getDraftOverlayForPreview();
+  if (!overlay) return list;
+  return applyCategoriesOverlay(list, overlay).filter((c) => c.is_active !== false);
 }
 
 export async function fetchSubcategories(categoryId?: number | unknown): Promise<Subcategory[]> {
@@ -103,7 +114,8 @@ export async function fetchSubcategories(categoryId?: number | unknown): Promise
       }
     }
 
-    return baseList;
+    const overlay = getDraftOverlayForPreview();
+    return overlay ? applySubcategoriesOverlay(baseList, overlay, numCategoryId) : baseList;
   } catch {
     let fallback = numCategoryId
       ? DEFAULT_SUBCATEGORIES.filter((s) => s.category_id === numCategoryId)
@@ -124,15 +136,20 @@ export async function fetchSubcategories(categoryId?: number | unknown): Promise
 export async function fetchProducts(): Promise<Product[]> {
   const { data, error } = await supabase
     .from("products")
-    .select("*")
+    .select("*, categories(is_active)")
     .order("id", { ascending: true });
 
   if (error) throw error;
-  return ((data as Product[]) || []).filter((p) => {
+  type ProductWithCategory = Product & { categories?: { is_active?: boolean | null } | null };
+  const list = ((data as ProductWithCategory[]) || []).filter((p) => {
     if (p.is_active === false) return false;
     if (p.status && p.status !== "published") return false;
+    if (p.categories && p.categories.is_active === false) return false;
     return true;
   });
+
+  const overlay = getDraftOverlayForPreview();
+  return overlay ? applyStorefrontProductsOverlay(list, overlay) : list;
 }
 
 export async function fetchFeaturedProducts(): Promise<Product[]> {
@@ -148,6 +165,11 @@ export async function fetchProduct(id: number): Promise<Product> {
 }
 
 export async function fetchTrendingStickerIds(): Promise<number[]> {
+  const overlay = getDraftOverlayForPreview();
+  if (overlay?.trendingIds !== null && overlay?.trendingIds !== undefined) {
+    return overlay.trendingIds;
+  }
+
   try {
     // 1. Try Supabase
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -182,6 +204,11 @@ export async function fetchTrendingStickerIds(): Promise<number[]> {
 }
 
 export async function fetchShowcaseStickerIds(): Promise<number[]> {
+  const overlay = getDraftOverlayForPreview();
+  if (overlay?.showcaseIds !== null && overlay?.showcaseIds !== undefined) {
+    return overlay.showcaseIds;
+  }
+
   try {
     // 1. Try Supabase
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -212,6 +239,35 @@ export async function fetchShowcaseStickerIds(): Promise<number[]> {
     // Ignore
   }
 
+  return [];
+}
+
+export type StickerPack = {
+  id: string;
+  title: string;
+  slug: string;
+  description?: string | null;
+  badge?: string | null;
+  price?: number | null;
+  status?: string;
+  sticker_ids: number[];
+};
+
+export async function fetchStickerPacks(): Promise<StickerPack[]> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await (supabase as any)
+      .from("sticker_packs")
+      .select("*")
+      .eq("status", "published");
+    if (data && Array.isArray(data)) {
+      const overlay = getDraftOverlayForPreview();
+      if (!overlay) return data as StickerPack[];
+      return applyPacksOverlay(data as StickerPack[], overlay).filter((p) => p.status === "published");
+    }
+  } catch {
+    // Fallback
+  }
   return [];
 }
 

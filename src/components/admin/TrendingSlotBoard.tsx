@@ -5,9 +5,7 @@ import {
   Plus,
   Layers,
   Sparkles,
-  ExternalLink,
   GripVertical,
-  UploadCloud,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AdminProduct, StickerPack } from "@/lib/admin-api";
@@ -19,15 +17,9 @@ interface TrendingSlotBoardProps {
   onUpdateOrder: (newIds: number[]) => Promise<void>;
   onOpenPicker: (targetSlotIndex?: number) => void;
   onRemoveSticker: (stickerId: number) => Promise<void>;
-  onUploadClick?: () => void;
-  isUploading?: boolean;
   title?: string;
   badgeLabel?: string;
   subtitle?: string;
-  uploadLabel?: string;
-  uploadTitle?: string;
-  previewUrl?: string;
-  previewLabel?: string;
   removeTitle?: string;
   totalSlots?: number;
 }
@@ -39,15 +31,9 @@ export default function TrendingSlotBoard({
   onUpdateOrder,
   onOpenPicker,
   onRemoveSticker,
-  onUploadClick,
-  isUploading,
   title = "Homepage Slots",
   badgeLabel = "Live",
   subtitle = "Drag cards to reorder sequence on live homepage",
-  uploadLabel = "Upload Direct",
-  uploadTitle = "Upload artwork directly",
-  previewUrl = "/#trending-section",
-  previewLabel = "Preview Hero",
   removeTitle = "Remove sticker",
   totalSlots = 16,
 }: TrendingSlotBoardProps) {
@@ -147,22 +133,6 @@ export default function TrendingSlotBoard({
         </div>
 
         <div className="flex items-center gap-2">
-          {onUploadClick && (
-            <button
-              type="button"
-              onClick={onUploadClick}
-              disabled={isUploading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.04] hover:bg-white/[0.08] text-foreground border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-50"
-              title={uploadTitle}
-            >
-              {isUploading ? (
-                <div className="w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <UploadCloud className="w-3.5 h-3.5 text-muted-foreground" />
-              )}
-              <span>{isUploading ? "Uploading..." : uploadLabel}</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => onOpenPicker()}
@@ -171,15 +141,6 @@ export default function TrendingSlotBoard({
             <Plus className="w-3.5 h-3.5" />
             <span>Add from Catalogue</span>
           </button>
-          <a
-            href={previewUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white/[0.02] hover:bg-white/[0.06] text-muted-foreground hover:text-foreground border border-white/[0.08] transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{previewLabel}</span>
-          </a>
         </div>
       </div>
 
