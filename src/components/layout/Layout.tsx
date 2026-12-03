@@ -9,10 +9,19 @@ export default function Layout() {
     window.scrollTo(0, 0);
   }, [pathname]);
 
+  // The checkout fits the viewport exactly: header + page + footer, no page scroll.
+  const isCheckout = pathname === "/selections";
+
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div
+      className={
+        isCheckout
+          ? "flex h-[100svh] flex-col overflow-hidden bg-background text-foreground"
+          : "flex min-h-screen flex-col bg-background text-foreground"
+      }
+    >
       <Header />
-      <main className="flex-1">
+      <main className={isCheckout ? "flex min-h-0 flex-1" : "flex-1"}>
         <Outlet />
       </main>
       <Footer />

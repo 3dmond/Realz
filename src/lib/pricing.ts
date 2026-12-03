@@ -1,6 +1,18 @@
 // Realz tiered pricing engine
 // Bulk pricing applied to the TOTAL sticker count across the whole cart using a progressive stepwise model.
 
+// Flat storefront price: every sticker costs the same, no tiers on the checkout.
+export const STICKER_PRICE = 5;
+export const DELIVERY_RATE = 0.2;
+
+export type ReceiptTotals = { itemsTotal: number; delivery: number; total: number };
+
+export function receiptTotals(totalQty: number): ReceiptTotals {
+  const itemsTotal = +(Math.max(0, totalQty) * STICKER_PRICE).toFixed(2);
+  const delivery = +(itemsTotal * DELIVERY_RATE).toFixed(2);
+  return { itemsTotal, delivery, total: +(itemsTotal + delivery).toFixed(2) };
+}
+
 export type Tier = {
   min: number;
   max: number | null;
